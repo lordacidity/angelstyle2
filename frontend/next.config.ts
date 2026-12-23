@@ -75,6 +75,14 @@ const nextConfig: NextConfig = {
   // and Vercel's runtime is glibc, so the musl sharp builds are dead weight too.
   outputFileTracingExcludes: {
     '/api/ai-persona/**': ['./public/**', 'node_modules/@img/*linuxmusl*/**'],
+    // The Aier routes sweep up public/ the same way. At ~240MB each they were too big to share a
+    // function, so each took one of its own and the site went past the Hobby plan's 12. All they read
+    // from public/ is aier-defaults (lib/aier/store.js), so the heavy rest of it is left out by
+    // name (a negated glob is ignored here).
+    '/api/aier/**': [
+      './public/audio/**', './public/emoji/**', './public/vids/**', './public/news/**', './public/*.png',
+      'node_modules/@img/*linuxmusl*/**',
+    ],
   },
   serverExternalPackages: ['ffmpeg-static', 'ffprobe-static', 'fluent-ffmpeg', 'youtube-dl-exec', '@fal-ai/client'],
   // The password middleware sits in front of every route, and Next buffers a request body
