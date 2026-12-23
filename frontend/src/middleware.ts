@@ -20,7 +20,9 @@ import { hasAidenToken } from '@/lib/aiden-auth';
 // /filler and /sud are standalone games with no API behind them; they are
 // public so their service workers (/filler-sw.js, /sud-sw.js) can cache them
 // for offline play.
-const PUBLIC_PREFIXES = ['/unlock', '/api/unlock', '/api/aier/health', '/Sloan', '/api/sloan', '/filler', '/filler-sw.js', '/knockout', '/sud', '/sud-sw.js'];
+// /ballpark is the multiplayer guessing game: friends open an invite link with
+// no password, so the page and its own API (/api/ballpark) are public too.
+const PUBLIC_PREFIXES = ['/unlock', '/api/unlock', '/api/aier/health', '/Sloan', '/api/sloan', '/filler', '/filler-sw.js', '/knockout', '/sud', '/sud-sw.js', '/ballpark', '/api/ballpark'];
 
 // ── The clipper deployment ───────────────────────────────────────────────────
 // pauv.io/clipping is this same app built with NEXT_PUBLIC_APP=clippers, so
