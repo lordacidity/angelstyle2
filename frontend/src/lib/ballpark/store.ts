@@ -1,4 +1,6 @@
-// Ballpark rooms in Railway Postgres (DATABASE_PUBLIC_URL), one row each. Vercel
+// Ballpark rooms in Postgres, one row each. BALLPARK_DATABASE_URL is the game's
+// own database (Supabase's transaction pooler, so a Railway outage doesn't stop
+// it); without it, the Railway one the rest of the site shares. Vercel
 // runs many instances with no shared memory, so the row is the game: every
 // change locks it, applies the rules (./engine.ts) and writes it back.
 //
@@ -14,8 +16,8 @@ const g = globalThis as unknown as { __ballparkPool?: pg.Pool };
 
 function getPool(): pg.Pool {
   if (g.__ballparkPool) return g.__ballparkPool;
-  const connectionString = process.env.DATABASE_PUBLIC_URL ?? process.env.DATABASE_URL ?? '';
-  if (!connectionString) throw new Error('DATABASE_PUBLIC_URL not set');
+  const connectionString = (process.env.BALLPARK_DATABASE_URL ?? process.env.DATABASE_PUBLIC_URL ?? process.env.DATABASE_URL ?? '').trim();
+  if (!connectionString) throw new Error('BALLPARK_DATABASE_URL not set');
   g.__ballparkPool = railwayPool(connectionString, { name: 'ballpark' });
   return g.__ballparkPool;
 }
@@ -29,6 +31,14 @@ function ensureSchema(): Promise<void> {
       seen       JSONB       NOT NULL DEFAULT '{}',
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    -- Supabase can serve public tables to anyone holding the anon key. Row level
+    -- security with no policies shuts that; this connection owns the table, so
+    -- it is not affected.
+    DO $$ BEGIN
+      IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'ballpark_rooms'::regclass) THEN
+        ALTER TABLE ballpark_rooms ENABLE ROW LEVEL SECURITY;
+      END IF;
+    END $$;
   `).then(() => {}, (e) => { schemaReady = null; throw e; });
   return schemaReady;
 }
