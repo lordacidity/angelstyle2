@@ -1,13 +1,15 @@
 // The rules of Ballpark, with no database and no network in them. A room is one
 // plain object; every function here takes it and changes it. The store
-// (./store.ts) loads it, calls in here, and writes it back under a row lock.
+// (./store.ts) keeps the list of moves and replays them through here, so the
+// same moves must always give the same room: chance comes from roll(), never
+// from Math.random or the clock.
 //
 // A round: everyone gets their own scale and hidden target and writes a clue at
 // the same time. Then the clues are played one by one: everybody but its author
 // guesses, all at once, and the target is shown. Clues are anonymous: nothing a
 // phone is sent says, or lets you work out, who wrote one.
 
-import { randomBytes, randomInt } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { SPECTRUMS } from './spectrums';
 import type { View } from './types';
 import { MAX_CLUE, MAX_NAME, MAX_PLAYERS, MAX_ROUNDS, REROLLS, pointsFor } from './rules';
@@ -41,7 +43,10 @@ export interface Room {
   /** Goes up on every phase change. A tap sent for an earlier step is ignored,
    *  so a double tap on Next can't skip a clue. */
   step: number;
-  /** Goes up on every write, so a phone can drop an answer that arrives late. */
+  /** What chance is worked out from, and how much of it has been used. */
+  seed: string;
+  rolls: number;
+  /** How many moves have been made, so a phone can drop an answer that arrives late. */
   version: number;
   host: string;
   rounds: number;
@@ -60,31 +65,39 @@ export class GameError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
 }
 
-const id = (bytes: number) => randomBytes(bytes).toString('hex');
+export interface Who { id: string; token: string }
+export const newWho = (): Who => ({ id: randomBytes(6).toString('hex'), token: randomBytes(16).toString('hex') });
+export const newSeed = () => randomBytes(16).toString('hex');
+
+/** A whole number from min up to but not including max. */
+function roll(room: Room, max: number, min = 0): number {
+  const n = createHash('sha256').update(`${room.seed}:${room.rolls++}`).digest().readUInt32BE(0);
+  return min + (n % (max - min));
+}
 
 export function cleanText(v: unknown, max: number): string {
   return [...String(v ?? '').replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === '\u200d' ? c : ' ')).replace(/\s+/g, ' ').trim()]
     .slice(0, max).join('').trim();
 }
 
-export function createRoom(code: string, name: unknown, canFollow: unknown = false): { room: Room; player: Player } {
+export function createRoom(code: string, name: unknown, canFollow: unknown = false, who = newWho(), seed = newSeed()): { room: Room; player: Player } {
   const room: Room = {
-    code, phase: 'lobby', step: 0, version: 0, host: '', rounds: 3, round: 0,
+    code, phase: 'lobby', step: 0, seed, rolls: 0, version: 0, host: '', rounds: 3, round: 0,
     players: [], clues: [], current: 0, dealt: [], used: [],
   };
-  const player = join(room, name, canFollow);
+  const player = join(room, name, canFollow, who);
   room.host = player.id;
   return { room, player };
 }
 
-export function join(room: Room, rawName: unknown, canFollow: unknown = false): Player {
+export function join(room: Room, rawName: unknown, canFollow: unknown = false, who = newWho()): Player {
   const name = cleanText(rawName, MAX_NAME);
   if (!name) throw new GameError('Put in a name first.');
   if (room.players.length >= MAX_PLAYERS) throw new GameError(`This game is full (${MAX_PLAYERS} players).`);
   if (room.players.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
     throw new GameError('Someone in this game already has that name.');
   }
-  const player: Player = { id: id(6), token: id(16), name, canFollow: canFollow === true, guessPoints: 0, cluePoints: 0 };
+  const player: Player = { id: who.id, token: who.token, name, canFollow: canFollow === true, guessPoints: 0, cluePoints: 0 };
   room.players.push(player);
   // Joining while clues are being written gets you one to write too.
   if (room.phase === 'clue' && left(room)) room.clues.push(deal(room, player.id));
@@ -109,7 +122,7 @@ function draw(room: Room): number {
     room.used = [...room.dealt];
     free = all.filter((i) => !room.used.includes(i));
   }
-  const pick = free[randomInt(free.length)];
+  const pick = free[roll(room, free.length)];
   room.used.push(pick);
   room.dealt.push(pick);
   return pick;
@@ -120,7 +133,7 @@ const canSwap = (room: Room, clue: Clue) =>
   clue.rerolls < REROLLS && left(room) > room.players.length * (room.rounds - room.round);
 
 function deal(room: Room, author: string): Clue {
-  return { author, spectrum: draw(room), target: randomInt(3, 98), text: null, rerolls: 0, guesses: {}, followed: [] };
+  return { author, spectrum: draw(room), target: roll(room, 98, 3), text: null, rerolls: 0, guesses: {}, followed: [] };
 }
 
 function go(room: Room, phase: Room['phase']) {
@@ -173,7 +186,7 @@ function beginGuessing(room: Room) {
   room.clues = room.clues.filter((c) => c.text !== null);
   // Dealt in player order, so played in that order they would name themselves.
   for (let i = room.clues.length - 1; i > 0; i--) {
-    const j = randomInt(i + 1);
+    const j = roll(room, i + 1);
     [room.clues[i], room.clues[j]] = [room.clues[j], room.clues[i]];
   }
   room.current = 0;
@@ -239,6 +252,9 @@ export function act(room: Room, me: Player, a: Action): void {
     if (a.player !== me.id) remove(room, String(a.player));
     return;
   }
+
+  // The host's phone went quiet (the store decides when) and this player steps in.
+  if (a.type === 'takeover') { if (room.host === a.from) room.host = me.id; return; }
 
   // Everything below belongs to one moment of the game. If the room has moved
   // on since the tap, let it go: the phone gets the current state back anyway.
