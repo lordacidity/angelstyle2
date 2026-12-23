@@ -1,11 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
+import { ballpark, isBallpark } from '@/lib/ballpark/http';
 
 // "Ask Claude" box on angelstyle.com/Sloan. Public (no site password), so it
 // is kept deliberately small: one short answer per question, a tight budget
 // per visitor, and a system prompt that keeps it on Dr. E, finance, Harding
 // and Claude itself. Answers 503 cleanly when no key is configured, and the
 // page says so instead of breaking.
+//
+// Requests with ?ballpark are the /ballpark game's, not Sloan's: it shares this
+// function to stay under Vercel's limit of 12 (see src/lib/ballpark/http.ts).
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -43,7 +47,13 @@ Rules: Be warm, sharp and brief (under 120 words). Stay on Dr. E, finance and in
 If asked something you do not know about him, say you only know what is public. Do not give personalised investment advice; explain concepts instead, the way a good professor would.
 Never claim he holds a doctorate; "Dr. E" is an affectionate nickname.`;
 
+export async function GET(req: NextRequest) {
+  return isBallpark(req) ? ballpark(req) : new NextResponse(null, { status: 405 });
+}
+
 export async function POST(req: NextRequest) {
+  if (isBallpark(req)) return ballpark(req);
+
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key) return NextResponse.json({ error: 'offline' }, { status: 503 });
 

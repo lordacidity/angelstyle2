@@ -67,6 +67,16 @@ html:has(.bp), body:has(.bp) { background: #fafafa; overscroll-behavior: none; }
 .bp-btn.quiet { background: none; border-color: var(--line); color: var(--text); font-weight: 600 !important; }
 .bp-btn:active:not(:disabled) { transform: scale(0.985); }
 
+.bp-form .bp-toggle { flex-direction: row; align-items: center; justify-content: space-between; min-height: 44px; font-size: 16px; cursor: pointer; }
+.bp-form .bp-toggle input {
+  appearance: none; -webkit-appearance: none; flex: none; width: 52px; height: 32px; padding: 3px; margin: 0;
+  border-radius: 16px; border: 0; background: var(--line); cursor: pointer; transition: background 140ms ease;
+}
+.bp-toggle input::before { content: ''; display: block; width: 26px; height: 26px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); transition: transform 140ms ease; }
+.bp-form .bp-toggle input:checked { background: #15803d; }
+.bp-toggle input:checked::before { transform: translateX(20px); }
+.bp-center { text-align: center; font-weight: 600; }
+
 /* The thing you tap next sits at the bottom, under the thumbs. */
 .bp-foot { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
 

@@ -5,7 +5,7 @@ import './ballpark.css';
 // angelstyle.com/ballpark: a party guessing game, one phone each. Standalone
 // (no sidebar) and public (no site password, see src/middleware.ts), like /sud.
 // Unlike /sud it is multiplayer, so it needs a connection: rooms live in
-// Railway Postgres behind /api/ballpark (rules in src/lib/ballpark/engine.ts).
+// Railway Postgres behind /api/sloan/ask?ballpark (rules in src/lib/ballpark/engine.ts).
 
 export const metadata: Metadata = {
   title: 'Ballpark',

@@ -61,13 +61,13 @@ const NO_GAME = 'No game with that code.';
 const LETTERS = 'BCDFGHJKLMNPQRSTVWXZ';
 export const isCode = (v: string) => /^[B-DF-HJ-NP-TV-XZ]{4}$/.test(v);
 
-export async function create(name: unknown): Promise<{ token: string; view: View }> {
+export async function create(name: unknown, canFollow: unknown): Promise<{ token: string; view: View }> {
   await ensureSchema();
   const pool = getPool();
   await pool.query(`DELETE FROM ballpark_rooms WHERE updated_at < now() - interval '1 day'`);
   for (let tries = 0; tries < 8; tries++) {
     const code = Array.from({ length: 4 }, () => LETTERS[randomInt(LETTERS.length)]).join('');
-    const { room, player } = createRoom(code, name);
+    const { room, player } = createRoom(code, name, canFollow);
     const r = await pool.query<{ now: string }>(
       `INSERT INTO ballpark_rooms (code, state, seen)
        VALUES ($1, $2, jsonb_build_object($3::text, (extract(epoch from clock_timestamp()) * 1000)::bigint))
@@ -108,9 +108,9 @@ async function change<T>(code: string, fn: (room: Room, seen: Seen, now: number)
   }
 }
 
-export function joinRoom(code: string, name: unknown): Promise<{ token: string; view: View }> {
+export function joinRoom(code: string, name: unknown, canFollow: unknown): Promise<{ token: string; view: View }> {
   return change(code, (room, seen, now) => {
-    const me = join(room, name);
+    const me = join(room, name, canFollow);
     seen[me.id] = now;
     return { token: me.token, view: show(room, me, seen, now) };
   });

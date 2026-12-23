@@ -9,6 +9,7 @@ import Scale from './Scale';
 
 const SEAT_KEY = 'ballpark.seat.v1';
 const NAME_KEY = 'ballpark.name.v1';
+const FOLLOW_KEY = 'ballpark.follow.v1';
 const POLL_MS = 1000;
 
 interface Seat { code: string; token: string }
@@ -36,10 +37,10 @@ class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-async function call<T>(path: string, token?: string, body?: unknown): Promise<T> {
+async function call<T>(code: string, token?: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`/api/ballpark${path}`, {
+    res = await fetch(`/api/sloan/ask?ballpark=${code}`, {
       method: body ? 'POST' : 'GET',
       cache: 'no-store',
       headers: { ...(token ? { 'x-player': token } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
@@ -54,6 +55,7 @@ async function call<T>(path: string, token?: string, body?: unknown): Promise<T>
   return data as T;
 }
 
+type Enter = (name: string, canFollow: boolean, code: string | null) => Promise<void>;
 type Act = (action: Record<string, unknown>) => Promise<void>;
 
 // ── Page ─────────────────────────────────────────────────────────────────────
@@ -92,7 +94,7 @@ export default function BallparkGame() {
       clearTimeout(timer);
       let wait = POLL_MS;
       try {
-        const { view: v } = await call<{ view: View }>(`/${seat.code}`, seat.token);
+        const { view: v } = await call<{ view: View }>(seat.code, seat.token);
         if (stopped) return;
         take(v);
         setOffline(false);
@@ -115,12 +117,13 @@ export default function BallparkGame() {
     return () => { stopped = true; clearTimeout(timer); document.removeEventListener('visibilitychange', tick); };
   }, [seat, take, sit]);
 
-  const enter = async (name: string, code: string | null) => {
+  const enter: Enter = async (name, canFollow, code) => {
     setBusy(true);
     setNotice('');
     try {
-      const r = await call<{ token: string; view: View }>(code ? `/${code}` : '', undefined, { type: 'join', name });
+      const r = await call<{ token: string; view: View }>(code ?? '', undefined, { type: 'join', name, canFollow });
       save(NAME_KEY, name);
+      save(FOLLOW_KEY, canFollow);
       sit({ code: r.view.code, token: r.token }, r.view);
     } catch (err) {
       setNotice((err as Error).message);
@@ -134,7 +137,7 @@ export default function BallparkGame() {
     setBusy(true);
     setNotice('');
     try {
-      const r = await call<{ view: View | null }>(`/${seat.code}`, seat.token, { step: view.step, ...action });
+      const r = await call<{ view: View | null }>(seat.code, seat.token, { step: view.step, ...action });
       if (r.view) take(r.view);
       else sit(null, null);
     } catch (err) {
@@ -220,8 +223,9 @@ function HostButton({ view, busy, onClick, children }: { view: View; busy: boole
 
 // ── Screens ──────────────────────────────────────────────────────────────────
 
-function Home({ onEnter, busy, notice }: { onEnter: (name: string, code: string | null) => void; busy: boolean; notice: string }) {
+function Home({ onEnter, busy, notice }: { onEnter: Enter; busy: boolean; notice: string }) {
   const [name, setName] = useState(() => load<string>(NAME_KEY) ?? '');
+  const [follow, setFollow] = useState(() => load<boolean>(FOLLOW_KEY) === true);
   const [invited, setInvited] = useState(linkCode);
   const [code, setCode] = useState('');
   const ready = !!name.trim() && !busy;
@@ -235,10 +239,14 @@ function Home({ onEnter, busy, notice }: { onEnter: (name: string, code: string 
       </div>
       <form
         className="bp-form"
-        onSubmit={(e) => { e.preventDefault(); if (ready && joining.length === 4) onEnter(name.trim(), joining); }}
+        onSubmit={(e) => { e.preventDefault(); if (ready && joining.length === 4) onEnter(name.trim(), follow, joining); }}
       >
         <label>Your name
           <input value={name} maxLength={MAX_NAME} onChange={(e) => setName(e.target.value)} autoComplete="off" enterKeyHint="done" />
+        </label>
+        <label className="bp-toggle">
+          <span>Are you Grammy or Mergirl?</span>
+          <input type="checkbox" role="switch" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
         </label>
         {notice && <p className="bp-notice" role="alert">{notice}</p>}
         {invited ? (
@@ -255,7 +263,7 @@ function Home({ onEnter, busy, notice }: { onEnter: (name: string, code: string 
               />
             </label>
             <button className="bp-btn" disabled={!ready || code.length !== 4}>Join game</button>
-            <button type="button" className="bp-btn quiet" disabled={!ready} onClick={() => onEnter(name.trim(), null)}>Host a new game</button>
+            <button type="button" className="bp-btn quiet" disabled={!ready} onClick={() => onEnter(name.trim(), follow, null)}>Host a new game</button>
           </>
         )}
       </form>
@@ -363,14 +371,18 @@ function Guessing({ view, act, busy }: ScreenProps) {
   const [value, setValue] = useState<number | null>(null);
   const c = view.clue!;
   const mine = c.mine;
-  const locked = c.myGuess !== null;
+  const locked = c.myGuess !== null || c.followed;
   return (
     <>
       <ClueHead view={view} />
       <Scale ends={c.ends} target={c.target} value={mine ? null : c.myGuess ?? value} onChange={mine || locked ? undefined : setValue} />
+      {c.followed && <p className="bp-center">You&apos;re going with the group&apos;s average.</p>}
       {mine || locked ? <Waiting view={view} act={act} canSkip /> : (
         <div className="bp-foot">
           <button className="bp-btn" disabled={busy || value === null} onClick={() => act({ type: 'guess', value })}>{value === null ? 'Drag to guess' : 'Lock it in'}</button>
+          {c.canFollow && (
+            <button className="bp-btn quiet" disabled={busy} onClick={() => act({ type: 'guess', value: 'group' })}>Not sure? Go with the group</button>
+          )}
         </div>
       )}
     </>
@@ -388,7 +400,7 @@ function Reveal({ view, act, busy }: ScreenProps) {
       <ClueHead view={view} />
       <Scale ends={c.ends} target={c.target} pins={guesses.map((g, i) => ({ id: String(i), value: g.value, mine: g.mine }))} />
       <div className="bp-result">
-        <div className={got ? 'up' : ''}><b>+{got}</b><span>{c.mine ? 'for your clue' : mine ? 'for your guess' : 'no guess from you'}</span></div>
+        <div className={got ? 'up' : ''}><b>+{got}</b><span>{c.mine ? 'for your clue' : mine ? (c.followed ? 'for going with the group' : 'for your guess') : 'no guess from you'}</span></div>
         {!c.mine && <div><b>+{c.clueScore}</b><span>for whoever wrote it</span></div>}
       </div>
       <HostButton view={view} busy={busy} onClick={() => act({ type: 'next' })}>

@@ -24,6 +24,8 @@ export interface View {
   writing: { ends: [string, string]; target: number; text: string | null; rerollsLeft: number } | null;
   clue: {
     number: number; of: number; mine: boolean; ends: [string, string]; text: string;
+    /** May go with the group on this clue, and has. */
+    canFollow: boolean; followed: boolean;
     myGuess: number | null;
     target: number | null;
     guessesIn: number; guessers: number;

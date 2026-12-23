@@ -17,6 +17,8 @@ export interface Player {
   /** Secret, known only to that player's phone. Never leaves the server otherwise. */
   token: string;
   name: string;
+  /** Grammy or Mergirl: may answer with the group's average when a scale is news to them. */
+  canFollow: boolean;
   guessPoints: number;
   cluePoints: number;
 }
@@ -27,7 +29,10 @@ export interface Clue {
   target: number;
   text: string | null;
   rerolls: number;
-  guesses: Record<string, number>;
+  /** null is "go with the group", turned into a number at the reveal. */
+  guesses: Record<string, number | null>;
+  /** Who went with the group. */
+  followed: string[];
 }
 
 export interface Room {
@@ -62,24 +67,24 @@ export function cleanText(v: unknown, max: number): string {
     .slice(0, max).join('').trim();
 }
 
-export function createRoom(code: string, name: unknown): { room: Room; player: Player } {
+export function createRoom(code: string, name: unknown, canFollow: unknown = false): { room: Room; player: Player } {
   const room: Room = {
     code, phase: 'lobby', step: 0, version: 0, host: '', rounds: 3, round: 0,
     players: [], clues: [], current: 0, dealt: [], used: [],
   };
-  const player = join(room, name);
+  const player = join(room, name, canFollow);
   room.host = player.id;
   return { room, player };
 }
 
-export function join(room: Room, rawName: unknown): Player {
+export function join(room: Room, rawName: unknown, canFollow: unknown = false): Player {
   const name = cleanText(rawName, MAX_NAME);
   if (!name) throw new GameError('Put in a name first.');
   if (room.players.length >= MAX_PLAYERS) throw new GameError(`This game is full (${MAX_PLAYERS} players).`);
   if (room.players.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
     throw new GameError('Someone in this game already has that name.');
   }
-  const player: Player = { id: id(6), token: id(16), name, guessPoints: 0, cluePoints: 0 };
+  const player: Player = { id: id(6), token: id(16), name, canFollow: canFollow === true, guessPoints: 0, cluePoints: 0 };
   room.players.push(player);
   // Joining while clues are being written gets you one to write too.
   if (room.phase === 'clue' && left(room)) room.clues.push(deal(room, player.id));
@@ -115,7 +120,7 @@ const canSwap = (room: Room, clue: Clue) =>
   clue.rerolls < REROLLS && left(room) > room.players.length * (room.rounds - room.round);
 
 function deal(room: Room, author: string): Clue {
-  return { author, spectrum: draw(room), target: randomInt(3, 98), text: null, rerolls: 0, guesses: {} };
+  return { author, spectrum: draw(room), target: randomInt(3, 98), text: null, rerolls: 0, guesses: {}, followed: [] };
 }
 
 function go(room: Room, phase: Room['phase']) {
@@ -133,16 +138,32 @@ function startRound(room: Room) {
 
 const guessersOf = (room: Room, clue: Clue) => room.players.filter((p) => p.id !== clue.author);
 
-/** The clue's own score: the average of what everyone who guessed it got. */
+const mean = (n: number[]) => n.reduce((a, b) => a + b, 0) / n.length;
+
+/** What each guess came to. Only complete once reveal() has filled in the group's. */
+const scoresOf = (clue: Clue) => Object.entries(clue.guesses)
+  .filter((e): e is [string, number] => e[1] !== null)
+  .map(([player, value]) => ({ player, value, points: pointsFor(value, clue.target) }));
+
+/** The clue's own score: half the average of what the people who really
+ *  guessed it got, so at most 5. Going with the group is not a guess. */
 function clueScore(clue: Clue): number {
-  const got = Object.values(clue.guesses).map((g) => pointsFor(g, clue.target));
-  return got.length ? Math.round(got.reduce((a, b) => a + b, 0) / got.length) : 0;
+  const got = scoresOf(clue).filter((s) => !clue.followed.includes(s.player)).map((s) => s.points);
+  return got.length ? Math.round(mean(got) / 2) : 0;
 }
 
 function reveal(room: Room) {
   const clue = room.clues[room.current];
+  const real = Object.values(clue.guesses).filter((v) => v !== null);
+  for (const [player, value] of Object.entries(clue.guesses)) {
+    if (value !== null) continue;
+    // With nobody to follow there is no answer, so it counts as no guess.
+    if (real.length) { clue.guesses[player] = Math.round(mean(real)); clue.followed.push(player); }
+    else delete clue.guesses[player];
+  }
+  const scores = scoresOf(clue);
   for (const p of room.players) {
-    if (p.id in clue.guesses) p.guessPoints += pointsFor(clue.guesses[p.id], clue.target);
+    p.guessPoints += scores.find((s) => s.player === p.id)?.points ?? 0;
     if (p.id === clue.author) p.cluePoints += clueScore(clue);
   }
   go(room, 'reveal');
@@ -257,6 +278,12 @@ export function act(room: Room, me: Player, a: Action): void {
       const clue = room.clues[room.current];
       const value = Number(a.value);
       if (room.phase !== 'guess' || clue.author === me.id || me.id in clue.guesses) return;
+      if (a.value === 'group') {
+        if (!me.canFollow) throw new GameError('Only Grammy and Mergirl can do that.', 403);
+        clue.guesses[me.id] = null;
+        settle(room);
+        return;
+      }
       if (typeof a.value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100) throw new GameError('That guess is off the scale.');
       clue.guesses[me.id] = Math.round(value);
       settle(room);
@@ -309,11 +336,13 @@ export function viewFor(room: Room, me: Player, away: Set<string>): View {
       number: room.current + 1, of: room.clues.length,
       mine: clue.author === me.id, ends: SPECTRUMS[clue.spectrum], text: clue.text ?? '',
       guessesIn: guessers.filter((p) => p.id in clue.guesses).length, guessers: guessers.length,
+      canFollow: me.canFollow,
+      followed: clue.guesses[me.id] === null || clue.followed.includes(me.id),
       myGuess: clue.guesses[me.id] ?? null,
       target: shown || clue.author === me.id ? clue.target : null,
       guesses: shown
-        ? Object.entries(clue.guesses)
-          .map(([player, value]) => ({ mine: player === me.id, value, points: pointsFor(value, clue.target) }))
+        ? scoresOf(clue)
+          .map(({ player, value, points }) => ({ mine: player === me.id, value, points }))
           .sort((a, b) => a.value - b.value)
         : null,
       clueScore: shown ? clueScore(clue) : null,
